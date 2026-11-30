@@ -1,7 +1,7 @@
 # SETUP — remote-chrome MCP servers for Claude Code
 
 Step-by-step instructions to wire the remote-chrome browser slots into Claude
-Code. One `chrome-devtools-mcp` server entry per slot; the naming scheme is
+Code. One `chrome-devtools-mcp` server per slot; the naming scheme is
 **`remote-chrome-slotN`** (N = 1…4).
 
 ## Prerequisites
@@ -22,25 +22,71 @@ Code. One `chrome-devtools-mcp` server entry per slot; the naming scheme is
 
 ## Register the MCP servers
 
-Run from the directory tree where your Claude Code sessions live (the servers
-are registered at **project scope** — they apply to every session started
-under the directory you run the commands from):
+Two ways. **Shared (recommended)** runs each MCP server once on the host and every
+Claude Code session connects to it over HTTP. **Per session** lets every session
+spawn its own copies, which costs about 37 MB per server per session: with 20
+open sessions the five browser servers alone add up to ~100 node processes and
+3–4 GB of RAM.
+
+### Shared: one server per slot, via `tools/mcp-share`
+
+[`tools/mcp-share`](./tools/mcp-share) starts one stdio MCP server and serves it to
+any number of clients over Streamable HTTP; every client gets its own MCP session,
+all of them forward to the one child. `launchd.sh` keeps each one running as a
+macOS LaunchAgent (`~/Library/LaunchAgents/dev.mcp-share.<name>.plist`, log in
+`~/Library/Logs/mcp-share/<name>.log`).
+
+```sh
+cd tools/mcp-share && npm install
+W="--workspace=$HOME/projects"   # see "Workspace roots" below
+for n in 1 2 3 4; do
+  ./launchd.sh install remote-chrome-slot$n $((9250+n)) -- \
+    npx -y chrome-devtools-mcp@latest --browserUrl=http://127.0.0.1:$((9221+n)) "$W" --usageStatistics=false
+done
+./launchd.sh install chrome-devtools-local 9255 -- npx -y chrome-devtools-mcp@latest "$W" --usageStatistics=false
+./launchd.sh status
+```
+
+Then register them as HTTP servers (from the directory your sessions run in):
+
+```sh
+for n in 1 2 3 4; do
+  claude mcp add --transport http remote-chrome-slot$n http://127.0.0.1:$((9250+n))/mcp
+done
+claude mcp add --transport http chrome-devtools-local http://127.0.0.1:9255/mcp
+```
+
+| Server | mcp-share port | CDP |
+|---|---|---|
+| `remote-chrome-slot1`…`4` | 9251…9254 | 9222…9225 |
+| `chrome-devtools-local` | 9255 | own Chrome |
+
+Notes:
+
+- **Workspace roots.** A per-session server learns the session's directory as
+  its workspace root; a shared server has no single session, so pass the roots
+  explicitly with `--workspace=<dir>` (repeatable). `take_screenshot` with
+  `filePath` only writes under those roots or `$TMPDIR`.
+- **Sessions share a slot's server.** That is fine because each slot is claimed by
+  one agent at a time (claim protocol below), and chrome-devtools-mcp routes
+  page-scoped tools by `pageId`.
+- If the child server dies, mcp-share exits and launchd restarts it; clients get a
+  404 for their old session and re-initialize.
+- Works for any stdio MCP server, not only chrome-devtools-mcp. `--env KEY`
+  (before `--`) copies an environment variable into the plist.
+- Remove: `./launchd.sh uninstall <name>` and `claude mcp remove <name>`.
+
+### Per session (simple, more RAM)
 
 ```sh
 claude mcp add remote-chrome-slot1 -- npx -y chrome-devtools-mcp@latest --browserUrl=http://127.0.0.1:9222
 claude mcp add remote-chrome-slot2 -- npx -y chrome-devtools-mcp@latest --browserUrl=http://127.0.0.1:9223
 claude mcp add remote-chrome-slot3 -- npx -y chrome-devtools-mcp@latest --browserUrl=http://127.0.0.1:9224
 claude mcp add remote-chrome-slot4 -- npx -y chrome-devtools-mcp@latest --browserUrl=http://127.0.0.1:9225
+claude mcp add chrome-devtools-local -- npx -y chrome-devtools-mcp@latest   # optional: real Chrome on the Mac
 ```
 
-Optional but recommended — a real Chrome on the Mac (own profile, spawned on
-demand), useful for testing "user-side" behaviour:
-
-```sh
-claude mcp add chrome-devtools-local -- npx -y chrome-devtools-mcp@latest
-```
-
-Notes:
+Notes (both ways):
 
 - `--browserUrl` makes the MCP server attach to the already-running slot
   browser instead of spawning its own. If the stack is down, tool calls fail —
@@ -53,6 +99,7 @@ Notes:
 
 ```sh
 claude mcp list        # all four remote-chrome-slotN: ✔ Connected
+tools/mcp-share/launchd.sh status   # shared setup: every service answers /healthz
 ```
 
 In a running Claude Code session, run `/mcp` (or start a new session) so newly

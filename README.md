@@ -73,6 +73,9 @@ stacks) go into a git-ignored `docker-compose.override.yml` — see
 
 One `chrome-devtools-mcp` server per slot, named **`remote-chrome-slotN`**
 (slot N ⇔ host port `9221+N`), registered at project scope for the directory your Claude Code sessions run in.
+Recommended: run each server **once** on the host with
+[`tools/mcp-share`](./tools/mcp-share) and register it as an HTTP server, so
+twenty open sessions share five browser servers instead of spawning a hundred.
 Full registration walkthrough: **[SETUP.md](./SETUP.md)**.
 
 Workflow for a session/agent that needs a browser:
