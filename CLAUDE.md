@@ -20,7 +20,9 @@ overlay buttons.
 | 3 | :9224 | `remote-chrome-slot3` |
 | 4 | :9225 | `remote-chrome-slot4` |
 
-MCP registration commands: see [SETUP.md](./SETUP.md).
+MCP registration commands: see [SETUP.md](./SETUP.md). In the shared setup each
+server runs once as a LaunchAgent via `tools/mcp-share` (ports 9251…9255, health
+`tools/mcp-share/launchd.sh status`) and all sessions connect over HTTP.
 
 `chrome-devtools-local` (also project scope) drives a real Chrome on the Mac
 instead — pick deliberately.
@@ -66,7 +68,8 @@ curl -s localhost:9230/status
   slot) keeps page fullscreen (e.g. YouTube) inside the slot window instead
   of covering the whole shared desktop.
 - **Screenshots as files**: `take_screenshot` with `filePath` only accepts paths
-  under the announced workspace roots (the directory Claude Code runs in) or `os.tmpdir()` (`$TMPDIR`,
+  under the workspace roots (per-session server: the directory Claude Code runs in;
+  shared server: its `--workspace` args) or `os.tmpdir()` (`$TMPDIR`,
   i.e. `/var/folders/…/T`) — the session scratchpad and `/tmp` are rejected
   ("not within any of the configured workspace roots"). Convention: save to
   `remote-chrome/screenshots/` (git-ignored). Inline screenshots (no `filePath`)
