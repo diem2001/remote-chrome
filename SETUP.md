@@ -32,8 +32,13 @@ open sessions the five browser servers alone add up to ~100 node processes and
 
 [`tools/mcp-share`](./tools/mcp-share) starts one stdio MCP server and serves it to
 any number of clients over Streamable HTTP; every client gets its own MCP session,
-all of them forward to the one child. `launchd.sh` keeps each one running as a
-macOS LaunchAgent (`~/Library/LaunchAgents/dev.mcp-share.<name>.plist`, log in
+all of them forward to the one child. `mcp-share.mjs` itself is plain Node and runs
+anywhere; only the "keep it running" part differs per OS.
+
+#### macOS (LaunchAgents)
+
+`launchd.sh` keeps each one running as a macOS LaunchAgent
+(`~/Library/LaunchAgents/dev.mcp-share.<name>.plist`, log in
 `~/Library/Logs/mcp-share/<name>.log`).
 
 ```sh
@@ -47,7 +52,42 @@ done
 ./launchd.sh status
 ```
 
-Then register them as HTTP servers (from the directory your sessions run in):
+#### Linux (systemd)
+
+One systemd template unit, one instance per slot (`mcp-share@1` … `@4`). Run this
+from the repo root as the user that runs Claude Code (needs Node ≥ 20 and sudo);
+it writes the unit with your user, paths and `PATH` filled in:
+
+```sh
+cd tools/mcp-share && npm install
+sudo tee /etc/systemd/system/mcp-share@.service >/dev/null <<EOF
+[Unit]
+Description=mcp-share remote-chrome-slot%i (HTTP 127.0.0.1:925%i)
+After=network-online.target docker.service
+
+[Service]
+User=$USER
+WorkingDirectory=$HOME
+Environment=HOME=$HOME
+Environment=PATH=$PATH
+ExecStart=/bin/bash -c "exec node $PWD/mcp-share.mjs --port \$((9250+%i)) --name remote-chrome-slot%i -- npx -y chrome-devtools-mcp@latest --browserUrl=http://127.0.0.1:\$((9221+%i)) --workspace=$HOME --usageStatistics=false"
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl daemon-reload
+sudo systemctl enable --now mcp-share@{1..4}
+for n in 1 2 3 4; do curl -s 127.0.0.1:$((9250+n))/healthz; echo; done
+```
+
+Log: `journalctl -u mcp-share@1`. Remove: `sudo systemctl disable --now mcp-share@{1..4}`
+and delete the unit file. (No `chrome-devtools-local` here — that one is for a
+desktop Chrome on a Mac.)
+
+Then register them as HTTP servers (from the directory your sessions run in;
+add `-s user` to make them available in every directory):
 
 ```sh
 for n in 1 2 3 4; do
@@ -66,15 +106,17 @@ Notes:
 - **Workspace roots.** A per-session server learns the session's directory as
   its workspace root; a shared server has no single session, so pass the roots
   explicitly with `--workspace=<dir>` (repeatable). `take_screenshot` with
-  `filePath` only writes under those roots or `$TMPDIR`.
+  `filePath` only writes under those roots or `$TMPDIR` (`/var/folders/…/T` on
+  macOS, `/tmp` on Linux). `--workspace` is no longer listed in
+  `chrome-devtools-mcp --help` (1.15) but still works.
 - **Sessions share a slot's server.** That is fine because each slot is claimed by
   one agent at a time (claim protocol below), and chrome-devtools-mcp routes
   page-scoped tools by `pageId`.
-- If the child server dies, mcp-share exits and launchd restarts it; clients get a
+- If the child server dies, mcp-share exits and launchd/systemd restarts it; clients get a
   404 for their old session and re-initialize.
 - Works for any stdio MCP server, not only chrome-devtools-mcp. `--env KEY`
-  (before `--`) copies an environment variable into the plist.
-- Remove: `./launchd.sh uninstall <name>` and `claude mcp remove <name>`.
+  (before `--`) copies an environment variable into the plist (macOS).
+- Remove (macOS): `./launchd.sh uninstall <name>` and `claude mcp remove <name>`.
 
 ### Per session (simple, more RAM)
 

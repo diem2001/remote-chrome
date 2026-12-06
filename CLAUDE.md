@@ -21,8 +21,9 @@ overlay buttons.
 | 4 | :9225 | `remote-chrome-slot4` |
 
 MCP registration commands: see [SETUP.md](./SETUP.md). In the shared setup each
-server runs once as a LaunchAgent via `tools/mcp-share` (ports 9251…9255, health
-`tools/mcp-share/launchd.sh status`) and all sessions connect over HTTP.
+server runs once via `tools/mcp-share` (ports 9251…9255) and all sessions connect
+over HTTP — as a LaunchAgent on macOS (health `tools/mcp-share/launchd.sh status`),
+as systemd units `mcp-share@1…4` on Linux (health `curl 127.0.0.1:925N/healthz`).
 
 `chrome-devtools-local` (also project scope) drives a real Chrome on the Mac
 instead — pick deliberately.
@@ -69,8 +70,9 @@ curl -s localhost:9230/status
   of covering the whole shared desktop.
 - **Screenshots as files**: `take_screenshot` with `filePath` only accepts paths
   under the workspace roots (per-session server: the directory Claude Code runs in;
-  shared server: its `--workspace` args) or `os.tmpdir()` (`$TMPDIR`,
-  i.e. `/var/folders/…/T`) — the session scratchpad and `/tmp` are rejected
+  shared server: its `--workspace` args) or `os.tmpdir()` (`$TMPDIR`:
+  `/var/folders/…/T` on macOS, `/tmp` on Linux) — anything else, e.g. the session
+  scratchpad or `/tmp` on macOS, is rejected
   ("not within any of the configured workspace roots"). Convention: save to
   `remote-chrome/screenshots/` (git-ignored). Inline screenshots (no `filePath`)
   are unaffected.
