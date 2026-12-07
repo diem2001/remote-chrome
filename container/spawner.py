@@ -419,6 +419,11 @@ def proxy_listener(n):
         except OSError:
             conn.close()
             continue
+        # The 5s above is only for connecting. Left on the socket it would make
+        # every recv() time out after 5s without CDP traffic, and pump() would
+        # close the connection: chrome-devtools-mcp then reconnects on its next
+        # call and all page ids change.
+        upstream.settimeout(None)
         threading.Thread(target=pump, args=(conn, upstream, n), daemon=True).start()
         threading.Thread(target=pump, args=(upstream, conn, n), daemon=True).start()
 
