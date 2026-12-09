@@ -315,12 +315,24 @@ def xdo(*args):
         capture_output=True, text=True).stdout.strip()
 
 
-def slot_window(n):
+def slot_windows(n):
+    """All visible top-level windows of slot n (main window + popups such as
+    window.open() or an iKVM console), oldest first. xdotool returns them in
+    stacking order, which changes on every activation -> sort by window id
+    (X11 ids grow monotonically, so the lowest id is the slot's main window)."""
+    wids = set()
     for flag in ("--class", "--classname"):
-        for wid in xdo("search", "--onlyvisible", flag, f"^slot{n}$").split():
-            geo = geometry(wid)
-            if geo and geo[2] >= 100:
-                return wid
+        wids.update(xdo("search", "--onlyvisible", flag, f"^slot{n}$").split())
+    return sorted(wids, key=int)
+
+
+def slot_window(n):
+    # deterministic: the oldest sizeable window = the slot's main browser
+    # window (not whichever popup happens to be on top of the stack)
+    for wid in slot_windows(n):
+        geo = geometry(wid)
+        if geo and geo[2] >= 100:
+            return wid
     return None
 
 
@@ -350,7 +362,11 @@ def apply_geometry(wid, x, y, w, h):
     xdo("windowmove", wid, str(x), str(y))
 
 
-def retile():
+def retile(activate=False):
+    """Keep every slot's main window in its quadrant. For the expanded slot,
+    raise it only when asked (/expand) or when focus has left the slot: the
+    loop runs every 2 s, and re-activating unconditionally made a slot with
+    several windows (popups) rotate through them every cycle."""
     try:
         geo = xdo("getdisplaygeometry").split()
         if len(geo) != 2:
@@ -372,7 +388,7 @@ def retile():
             subprocess.run(
                 ["wmctrl", "-i", "-r", wid, "-b", "remove,above"],
                 env=dict(os.environ, DISPLAY=DISPLAY), check=False, capture_output=True)
-            if n == exp:
+            if n == exp and (activate or xdo("getactivewindow") not in slot_windows(n)):
                 xdo("windowactivate", wid)
     except Exception as e:
         log(f"retile error: {e}")
@@ -726,7 +742,7 @@ class Handler(BaseHTTPRequestHandler):
             global expanded
             with lock:
                 expanded = n
-            retile()
+            retile(activate=True)
             return self.send(200, {"expanded": n})
         if path == "/collapse":
             with lock:
