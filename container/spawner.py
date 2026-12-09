@@ -246,9 +246,32 @@ def stop(n):
         shutil.rmtree(d, ignore_errors=True)
 
 
+def slot_process_running(n):
+    """A Chromium with slot n's CDP port is still running (e.g. adopted after a
+    spawner restart) - never launch a second one over its live profile."""
+    flag = f"--remote-debugging-port={cdp_port(n)}"
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                args = f.read().split(b"\0")
+        except OSError:
+            continue
+        if flag.encode() in args and b"--type" not in b" ".join(args):
+            return True
+    return False
+
+
 def ensure_running(n):
-    if not cdp_alive(n):
-        launch(n)
+    for _ in range(3):
+        if cdp_alive(n, timeout=3):
+            return
+        time.sleep(1)
+    if slot_process_running(n):
+        log(f"slot{n}: CDP not answering but its browser is running - not relaunching")
+        return
+    launch(n)
 
 
 def profile_slot(name):
@@ -315,15 +338,35 @@ def xdo(*args):
         capture_output=True, text=True).stdout.strip()
 
 
-def slot_windows(n):
-    """All visible top-level windows of slot n (main window + popups such as
+def slot_windows(n, include_hidden=False):
+    """All top-level windows of slot n (main window + popups such as
     window.open() or an iKVM console), oldest first. xdotool returns them in
     stacking order, which changes on every activation -> sort by window id
-    (X11 ids grow monotonically, so the lowest id is the slot's main window)."""
+    (X11 ids grow monotonically, so the lowest id is the slot's main window).
+    include_hidden also returns minimized windows; Chromium's tiny helper
+    windows (<100 px) are filtered out by the callers via geometry()."""
     wids = set()
+    args = ("search",) if include_hidden else ("search", "--onlyvisible")
     for flag in ("--class", "--classname"):
-        wids.update(xdo("search", "--onlyvisible", flag, f"^slot{n}$").split())
+        wids.update(xdo(*args, flag, f"^slot{n}$").split())
     return sorted(wids, key=int)
+
+
+def xprop(wid, prop):
+    return subprocess.run(
+        ["xprop", "-id", wid, prop], env=dict(os.environ, DISPLAY=DISPLAY),
+        capture_output=True, text=True).stdout
+
+
+def frame_extents(wid):
+    """(left, right, top, bottom) of the server-side decoration the window
+    manager draws around the client (titlebar + border); 0s if undecorated."""
+    m = re.search(r"=\s*(\d+),\s*(\d+),\s*(\d+),\s*(\d+)", xprop(wid, "_NET_FRAME_EXTENTS"))
+    return tuple(int(v) for v in m.groups()) if m else (0, 0, 0, 0)
+
+
+def is_minimized(wid):
+    return "_NET_WM_STATE_HIDDEN" in xprop(wid, "_NET_WM_STATE")
 
 
 def slot_window(n):
@@ -352,6 +395,13 @@ def quadrant(n, w, h):
     return (col * cw, row * ch, w - cw if col else cw, h - ch if row else ch)
 
 
+def client_target(wid, quad):
+    """Client geometry so that frame + client fill exactly the quadrant."""
+    x, y, w, h = quad
+    l, r, t, b = frame_extents(wid)
+    return (x + l, y + t, w - l - r, h - t - b)
+
+
 def apply_geometry(wid, x, y, w, h):
     # maximized windows ignore configure requests -> unmaximize first
     # (this xdotool build has no windowstate command; use wmctrl)
@@ -377,10 +427,33 @@ def retile(activate=False):
         # expand is view-only: the wall page zooms into the slot's quadrant,
         # windows always keep their quadrant geometry (no resize on expand)
         for n in range(1, SLOTS + 1):
+            # titlebar buttons are enabled: a minimized slot window has no
+            # taskbar to come back from -> restore it (before choosing the
+            # main window, which only looks at visible windows)
+            for w_ in slot_windows(n, include_hidden=True):
+                g = geometry(w_)
+                if g and g[2] >= 100 and is_minimized(w_):
+                    log(f"retile: slot{n} window {w_} minimized -> restored")
+                    xdo("windowmap", w_)
+                    xdo("windowactivate", w_)
             wid = slot_window(n)
             if not wid:
                 continue
-            target = quadrant(n, width, height)
+            quad = quadrant(n, width, height)
+            # popups: the WM maximizes new windows; keep them inside the
+            # slot's quadrant so they never cover the other slots
+            for other in slot_windows(n):
+                geo = geometry(other)
+                if other == wid or not geo or geo[2] < 100:
+                    continue          # main window / Chromium helper windows
+                qx, qy, qw, qh = client_target(other, quad)
+                x, y, w, h = geo
+                nw, nh = min(w, qw), min(h, qh)
+                nx, ny = min(max(x, qx), qx + qw - nw), min(max(y, qy), qy + qh - nh)
+                if (nx, ny, nw, nh) != (x, y, w, h):
+                    log(f"retile: slot{n} popup {other} {geo} -> {(nx, ny, nw, nh)}")
+                    apply_geometry(other, nx, ny, nw, nh)
+            target = client_target(wid, quad)
             cur = geometry(wid)
             if cur != target:
                 log(f"retile: exp={exp} slot{n} {cur} -> {target}")
