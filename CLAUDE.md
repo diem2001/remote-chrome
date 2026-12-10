@@ -10,8 +10,9 @@ with its own profile and CDP port, tiled live on one web panel
 All four slot browsers run permanently (fixed 2×2 wall on a 2880×1800
 desktop, each tile a real 1440×900 browser, a 13" MacBook viewport). Claiming *reserves* a slot;
 releasing wipes + relaunches it fresh. The wall page (host :6080, served by
-the spawner) embeds the Selkies stream (:6081) and provides expand/collapse
-overlay buttons.
+the spawner) embeds the Selkies stream same-origin via the spawner's
+`/stream/` proxy (Selkies' CSP `frame-ancestors 'self'` blocks framing :6081
+from :6080) and provides expand/collapse overlay buttons.
 
 | Slot | CDP (host) | MCP server |
 |---|---|---|

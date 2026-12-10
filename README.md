@@ -40,7 +40,7 @@ docker compose down       # stop — the browser profile volume survives
 | What | Where |
 |---|---|
 | Web panel — the wall with expand/collapse overlay | http://localhost:6080/ |
-| Raw Selkies stream (embedded by the wall page) | http://localhost:6081/ |
+| Raw Selkies stream (direct fallback; the wall embeds it same-origin as `:6080/stream/`) | http://localhost:6081/ |
 | CDP slot 1 (always up) | http://localhost:9222 |
 | CDP slots 2–4 (on claim) | http://localhost:9223 … 9225 |
 | Slot API | http://localhost:9230 — `GET /claim[?profile=NAME[&copy=1]]`, `/release?slot=N`, `/unclaim?slot=N`, `/profiles`, `/expand?slot=N`, `/collapse`, `/status` |
@@ -62,7 +62,11 @@ curl -s localhost:9230/status           # all slots, expanded state, display siz
 
 The wall page (served by the spawner) embeds the Selkies stream in an iframe
 and draws the overlay buttons itself — expand/collapse per click, no
-keyboard shortcuts needed.
+keyboard shortcuts needed. The iframe loads `/stream/`, which the spawner
+proxies (HTTP + WebSocket) to Selkies inside the container: Selkies sends
+`Content-Security-Policy: frame-ancestors 'self'`, so framing `:6081` from
+the `:6080` page (another origin) would only show an empty error frame.
+`/?stream=URL` overrides the embedded stream URL.
 
 The base `docker-compose.yml` is self-contained. Site-specific extras (e.g.
 attaching the container to a shared Docker network to reach local dev
@@ -95,7 +99,8 @@ After adding servers, run `/mcp` (or start a new session) to load them.
 
 ```
 docker: remote-chrome  (lscr.io/linuxserver/chromium)
-├─ selkies      WebRTC remote desktop, web UI on :3000 (mapped to host :6080)
+├─ selkies      remote desktop stream, web UI on :3000 (host :6081; proxied
+│               same-origin by the spawner as :6080/stream/ for the wall)
 ├─ labwc        Wayland compositor (window management)
 └─ spawner.py   session entrypoint (autostart): HTTP API + wall page on :9230
                 (host :6080), keeps all four Chromiums running (profile
@@ -234,6 +239,11 @@ inside the container will not resolve these names.
   connection after being hidden for 3 s and reconnects when shown again.
   With an older wall page still open somewhere, close all :6080/:6081 tabs
   and open one fresh.
+- **Black/grey tiles while :6081 works**: the wall's iframe was blocked by
+  Selkies' `frame-ancestors 'self'` CSP (console: "Framing ... violates the
+  following Content Security Policy directive"). The wall must embed the
+  same-origin `/stream/` proxy, not `:6081` directly (fixed in the spawner;
+  a custom `?stream=` URL on another origin hits the same block).
 - Without a connected viewer the desktop idles at 1280×720; the fixed
   2880×1800 applies when a viewer connects. The retile loop re-fits the
   slots within ~2s either way — sizes in between are not a bug.
