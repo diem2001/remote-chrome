@@ -50,6 +50,11 @@ SLOT_MEM_MB = float(os.environ.get("SLOT_MEM_MB", "3000"))
 # optional Chromium --host-resolver-rules, e.g. "MAP *.dev.example my-proxy"
 # to reach dev stacks on a shared Docker network (see docker-compose.override.example.yml)
 HOST_RESOLVER_RULES = os.environ.get("HOST_RESOLVER_RULES", "").strip()
+# The wall embeds the Selkies web client same-origin under /stream/ (proxied
+# to Selkies inside the container): Selkies sends CSP frame-ancestors 'self',
+# so a page on another origin (e.g. :6080 framing :6081) gets an empty frame.
+STREAM_PREFIX = "/stream/"
+SELKIES_UPSTREAM = ("127.0.0.1", int(os.environ.get("CUSTOM_PORT") or 3000))
 
 state = set()                         # reserved slot numbers (claimed by agents)
 expanded = None                       # slot currently expanded to full desktop
@@ -473,13 +478,15 @@ def retile_loop():
         retile()
 
 
-def pump(src, dst, n):
+def pump(src, dst, n=None):
+    """Copy src -> dst until EOF; n: CDP slot whose activity to record."""
     try:
         while True:
             data = src.recv(65536)
             if not data:
                 break
-            last_activity[n] = time.time()
+            if n:
+                last_activity[n] = time.time()
             dst.sendall(data)
     except OSError:
         pass
@@ -610,8 +617,9 @@ WALL_HTML = """<!doctype html>
 <div id="overlay"></div>
 <script>
 const stream = document.getElementById('stream');
-stream.src = new URLSearchParams(location.search).get('stream')
-          || location.protocol + '//' + location.hostname + ':6081/';
+// same-origin: Selkies only lets its own origin frame it (CSP frame-ancestors
+// 'self'), so the spawner proxies it under /stream/ (?stream=URL overrides)
+stream.src = new URLSearchParams(location.search).get('stream') || '/stream/';
 const streamUrl = stream.src;
 // A hidden Selkies page sends STOP_VIDEO; if it is the display's owner (the
 // first page connected), the capture stops for every viewer and later pages
@@ -757,8 +765,64 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def proxy_stream(self):
+        """Forward a /stream/... request (plain HTTP or WebSocket upgrade) to
+        the Selkies server. The Host/Origin headers pass through unchanged, so
+        Selkies' same-origin WebSocket check sees the wall's own origin."""
+        try:
+            up = socket.create_connection(SELKIES_UPSTREAM, timeout=5)
+        except OSError as e:
+            return self.send(502, {"error": f"selkies unreachable: {e}"})
+        up.settimeout(None)
+        client = self.connection
+        for sock in (up, client):
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        upgrade = "upgrade" in self.headers.get("Connection", "").lower()
+        head = [f"{self.command} {self.path[len(STREAM_PREFIX) - 1:]} HTTP/1.1"]
+        head += [f"{k}: {v}" for k, v in self.headers.items()
+                 if k.lower() not in ("connection", "keep-alive", "proxy-connection")]
+        # one request per client connection: the next one on a kept-alive
+        # connection would bypass this handler (and its path rewrite)
+        head.append("Connection: Upgrade" if upgrade else "Connection: close")
+        self.close_connection = True
+        try:
+            up.sendall(("\r\n".join(head) + "\r\n\r\n").encode("latin-1"))
+            length = int(self.headers.get("Content-Length") or 0)
+            if length:
+                up.sendall(self.rfile.read(length))
+            if upgrade:
+                # client -> selkies in a thread; read via rfile (may hold
+                # bytes already buffered behind the request headers)
+                def upstream_pump():
+                    try:
+                        while True:
+                            data = self.rfile.read1(65536)
+                            if not data:
+                                break
+                            up.sendall(data)
+                    except (OSError, ValueError):
+                        pass
+                    finally:
+                        for sock in (up, client):
+                            try:
+                                sock.shutdown(socket.SHUT_RDWR)
+                            except OSError:
+                                pass
+                threading.Thread(target=upstream_pump, daemon=True).start()
+            pump(up, client)
+        finally:
+            up.close()
+
     def do_GET(self):
         path, _, query = self.path.partition("?")
+        if path.startswith(STREAM_PREFIX):
+            return self.proxy_stream()
+        if path == "/stream":
+            self.send_response(301)
+            self.send_header("Location", STREAM_PREFIX + (f"?{query}" if query else ""))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if path == "/":
             body = WALL_HTML.encode()
             self.send_response(200)
@@ -853,6 +917,12 @@ class Handler(BaseHTTPRequestHandler):
         return n if 1 <= n <= SLOTS else None
 
     do_POST = do_GET
+
+    def do_HEAD(self):
+        # the Selkies client probes its page with HEAD (reachability check)
+        if self.path.startswith(STREAM_PREFIX):
+            return self.proxy_stream()
+        self.send_error(405)
 
 
 def main():
