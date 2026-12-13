@@ -27,13 +27,15 @@ survive, claim the slot with a **named persistent profile** instead (see
 below).
 
 Based on [`linuxserver/chromium`](https://docs.linuxserver.io/images/docker-chromium/)
-(Selkies + labwc/Wayland session), with a few overrides described below.
+(Selkies + labwc/Wayland session), with a few overrides described below. They
+are baked into the image `ghcr.io/diem2001/remote-chrome` (amd64 + arm64),
+which GitHub Actions rebuilds weekly and on every change to `container/`.
 
 ## Quick start
 
 ```sh
 cd remote-chrome
-docker compose up -d      # start (first run pulls the image)
+docker compose up -d      # start (first run pulls ghcr.io/diem2001/remote-chrome)
 docker compose down       # stop — the browser profile volume survives
 ```
 
@@ -43,6 +45,23 @@ docker compose down       # stop — the browser profile volume survives
 | Raw Selkies stream (direct fallback; the wall embeds it same-origin as `:6080/stream/`) | http://localhost:6081/ |
 | CDP slot 1 (always up) | http://localhost:9222 |
 | CDP slots 2–4 (on claim) | http://localhost:9223 … 9225 |
+
+### Image
+
+The image runs without a checkout; all it needs is a volume for `/config`, a
+large `/dev/shm` and an unconfined seccomp profile:
+
+```sh
+docker run -d --name remote-chrome --shm-size 2g \
+  --security-opt seccomp=unconfined -v remote-chrome:/config \
+  -p 127.0.0.1:6080:9230 -p 127.0.0.1:6081:3000 \
+  -p 127.0.0.1:9222:9251 -p 127.0.0.1:9223:9252 \
+  -p 127.0.0.1:9224:9253 -p 127.0.0.1:9225:9254 -p 127.0.0.1:9230:9230 \
+  ghcr.io/diem2001/remote-chrome:latest
+```
+
+Keep the ports on `127.0.0.1`: CDP gives full control over the browsers and
+their logged-in profiles, and none of the ports ask for a password.
 | Slot API | http://localhost:9230 — `GET /claim[?profile=NAME[&copy=1]]`, `/release?slot=N`, `/unclaim?slot=N`, `/profiles`, `/expand?slot=N`, `/collapse`, `/status` |
 
 All ports are bound to `127.0.0.1` only: the CDP ports give full control
@@ -98,7 +117,7 @@ After adding servers, run `/mcp` (or start a new session) to load them.
 ## Architecture
 
 ```
-docker: remote-chrome  (lscr.io/linuxserver/chromium)
+docker: remote-chrome  (ghcr.io/diem2001/remote-chrome, FROM lscr.io/linuxserver/chromium)
 ├─ selkies      remote desktop stream, web UI on :3000 (host :6081; proxied
 │               same-origin by the spawner as :6080/stream/ for the wall)
 ├─ labwc        Wayland compositor (window management)
@@ -120,11 +139,12 @@ the tiling work. The desktop resolution is pinned via
 docker-compose.yml (Selkies applies it when a viewer connects; without a
 viewer the output idles at 1280×720 — the retile loop follows either way).
 
-- **`container/autostart`** (mounted to `/config/.config/labwc/autostart`): runs the
+- **`container/autostart`** (copied to `/config/.config/labwc/autostart` at every start by
+  `container/image-init.d/05-remote-chrome-session`): runs the
   spawner in a restart loop. Chromium flags live in `container/spawner.py` — do **not**
   use the image's `CHROME_CLI` env for flags containing spaces; it is expanded
   unquoted and the fragments end up opened as URLs.
-- **`container/rc.xml`** (mounted to `/config/.config/labwc/rc.xml`): labwc config with
+- **`container/rc.xml`** (copied to `/config/.config/labwc/rc.xml` the same way): labwc config with
   the titlebar buttons, the Alt-F4/Alt-Escape close keybinds, and — crucially —
   the lsio rule `<windowRule identifier="*"><action name="Maximize"/>` removed
   (maximized windows ignore configure requests, which breaks tiling). Slot
@@ -136,8 +156,8 @@ viewer the output idles at 1280×720 — the retile loop follows either way).
   127.0.0.1 only). This doubles as usage metering: a **reserved slot with no
   CDP traffic for `IDLE_MINUTES` (default 15) is auto-released** — killed,
   wiped, relaunched fresh — so forgotten claims never block the pool.
-  `/status` shows `idle_seconds` per reserved slot. wmctrl is installed at
-  start via the lsio `universal-package-install` mod.
+  `/status` shows `idle_seconds` per reserved slot. wmctrl is installed in
+  the image.
 - **Resource guardrails** (the VM is 4 CPUs / 16 GB shared with all other
   stacks): the container is capped at `cpus: 3` / `mem_limit: 6g`; each slot
   Chromium runs with `nice -n 5` (the stream stays responsive under load) and
@@ -211,9 +231,12 @@ inside the container will not resolve these names.
 
 ## Operations
 
-- **Apply changes to files under `container/`**:
-  `docker compose up -d --force-recreate` (mounted read-only; a restart
-  re-reads them). Claims are reset; slot 1 comes back automatically.
+- **Apply changes to files under `container/`**: either rebuild
+  (`docker compose up -d --build`), or mount the working copies with
+  `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --force-recreate`
+  (read-only; after that a restart re-reads them). Claims are reset; slot 1
+  comes back automatically. Merged to `main`, the change is published as a
+  new image.
 - **Window lost?** `python3 tools/restore-window.py` (needs
   `pip3 install websocket-client` once) un-minimizes the slot-1 window via
   CDP. Simpler: release + re-claim the slot. Last resort:
@@ -253,10 +276,14 @@ inside the container will not resolve these names.
 | File | Purpose |
 |---|---|
 | `docker-compose.yml` | the stack: image, ports, volumes, networks |
+| `Dockerfile` | the image: linuxserver/chromium + wmctrl + everything under `container/` |
+| `docker-compose.dev.yml` | mounts `container/` over the image's copies for live editing |
+| `.github/workflows/image.yml` | builds and publishes the image (amd64 + arm64; weekly and on change) |
 | `container/spawner.py` | slot manager: claim/release/status API + adaptive tiling |
-| `container/autostart` | session entrypoint: runs the spawner (mounted over the lsio default) |
+| `container/autostart` | session entrypoint: runs the spawner (replaces the lsio default) |
+| `container/image-init.d/05-remote-chrome-session` | copies `autostart` and `rc.xml` into the `/config` volume at every start |
 | `container/rc.xml` | labwc config: no titlebar buttons, no close keybinds, no force-maximize |
-| `container/cont-init.d/10-chromium-policies` | managed policy: translate bubble off |
+| `container/cont-init.d/10-chromium-policies` | managed policies: translate and password bubbles off |
 | `container/fullscreen-in-window/` | extension: page fullscreen stays inside the slot window |
 | `docker-compose.override.example.yml` | template for site-specific extras (network, `HOST_RESOLVER_RULES`) |
 | `tools/restore-window.py` | emergency: un-minimize a browser window via CDP |

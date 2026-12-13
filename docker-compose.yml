@@ -1,6 +1,10 @@
 services:
   chromium:
-    image: lscr.io/linuxserver/chromium:latest
+    # linuxserver/chromium with the spawner, labwc config and extension baked
+    # in (see Dockerfile). `docker compose build` builds it locally; for live
+    # edits of container/ add docker-compose.dev.yml.
+    image: ghcr.io/diem2001/remote-chrome:latest
+    build: .
     container_name: remote-chrome
     restart: unless-stopped
     shm_size: 2gb
@@ -30,10 +34,7 @@ services:
       # 1645x1028) and each slot's CSS viewport to ~822px wide.
       SELKIES_SCALING_DPI: "96"
       # Chromium flags do NOT go into CHROME_CLI (expanded unquoted; flags
-      # containing spaces get split) — they live in the mounted autostart.
-      # wmctrl is needed by the spawner's tiling (lsio universal-package-install mod):
-      DOCKER_MODS: linuxserver/mods:universal-package-install
-      INSTALL_PACKAGES: wmctrl
+      # containing spaces get split) — they live in container/spawner.py.
       # reserved slots without CDP traffic for this long are auto-released
       IDLE_MINUTES: "${IDLE_MINUTES:-15}"
       # a FREE slot whose processes exceed this RSS gets refreshed automatically
@@ -44,18 +45,6 @@ services:
     volumes:
       # persistent browser profile (cookies, logins, preferences)
       - kasm-config:/config
-      # Session entrypoint: runs the slot spawner (overrides the lsio default).
-      # Note: the session is labwc/Wayland (Selkies), not openbox!
-      - ./container/autostart:/config/.config/labwc/autostart:ro
-      # Slot manager: claim/release/status API + adaptive window tiling
-      - ./container/spawner.py:/opt/spawner.py:ro
-      # init script: chromium policy (disable translate bubble)
-      - ./container/cont-init.d:/custom-cont-init.d:ro
-      # labwc config without titlebar buttons (no iconify/close) and without
-      # close keybinds — a minimized/closed window could not be recovered
-      - ./container/rc.xml:/config/.config/labwc/rc.xml:ro
-      # extension: page fullscreen stays inside the slot window
-      - ./container/fullscreen-in-window:/opt/fullscreen-in-window:ro
     ports:
       # Wall page: Selkies stream in an iframe + expand/collapse overlay
       # (served by the spawner, which also hosts the slot API)

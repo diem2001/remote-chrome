@@ -1,0 +1,19 @@
+# Live editing of container/ without rebuilding the image:
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --force-recreate
+# The image ships the same files (see Dockerfile); these mounts lay the
+# working copies over them.
+services:
+  chromium:
+    volumes:
+      # Session entrypoint: runs the slot spawner (overrides the lsio default).
+      # Note: the session is labwc/Wayland (Selkies), not openbox!
+      - ./container/autostart:/config/.config/labwc/autostart:ro
+      # Slot manager: claim/release/status API + adaptive window tiling
+      - ./container/spawner.py:/opt/spawner.py:ro
+      # init script: chromium policies (translate, password bubbles)
+      - ./container/cont-init.d:/custom-cont-init.d:ro
+      # labwc config without titlebar buttons (no iconify/close) and without
+      # close keybinds — a minimized/closed window could not be recovered
+      - ./container/rc.xml:/config/.config/labwc/rc.xml:ro
+      # extension: page fullscreen stays inside the slot window
+      - ./container/fullscreen-in-window:/opt/fullscreen-in-window:ro
