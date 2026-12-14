@@ -6,7 +6,8 @@ Code. One `chrome-devtools-mcp` server per slot; the naming scheme is
 
 ## Prerequisites
 
-- The stack is running: `docker compose up -d` in this directory. The base
+- The stack is running: `docker compose up -d` in this directory (or the
+  image on its own, see README → Image). The base
   `docker-compose.yml` is self-contained; site-specific extras (e.g. attaching
   the slots to a shared reverse-proxy network) live in
   a git-ignored `docker-compose.override.yml` (see

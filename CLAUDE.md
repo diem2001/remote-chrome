@@ -1,6 +1,7 @@
 # CLAUDE.md — remote-chrome (browser control room)
 
-Containerized browser "control room" (image `lscr.io/linuxserver/chromium`,
+Containerized browser "control room" (image `ghcr.io/diem2001/remote-chrome`,
+built from `lscr.io/linuxserver/chromium` by `Dockerfile`,
 Selkies/WebRTC + labwc/Wayland): up to **4 independent Chromium slots**, each
 with its own profile and CDP port, tiled live on one web panel
 (http://localhost:6080). Full docs: [README.md](./README.md).
@@ -82,9 +83,11 @@ curl -s localhost:9230/status
 
 - Start/stop with `docker compose up -d` / `down` in this directory. Never
   `docker rm -f`. Health: `curl -s localhost:9230/status`.
-- everything under `container/` is mounted
-  read-only; apply edits with `docker compose up -d --force-recreate`
-  (resets claims; slot 1 auto-returns).
+- everything under `container/` is baked into the image; apply edits with
+  `docker compose up -d --build`, or mount the working copies with
+  `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --force-recreate`
+  (both reset claims; slot 1 auto-returns). Merged to `main`, CI publishes
+  `ghcr.io/diem2001/remote-chrome:latest`.
 - Chromium flags with spaces belong in `container/spawner.py`, never in `CHROME_CLI`
   (unquoted expansion splits them).
 - The session is Wayland, but **slots run as X11 clients (XWayland)** so the

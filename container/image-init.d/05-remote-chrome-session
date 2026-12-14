@@ -1,0 +1,12 @@
+#!/bin/bash
+# Image only (see Dockerfile): install the labwc session files into the
+# /config volume on every start. Skipped for a file that is bind-mounted
+# (docker-compose.dev.yml), since that one already is the wanted version.
+CONF_DIR=/config/.config/labwc
+mkdir -p "$CONF_DIR"
+for f in autostart rc.xml; do
+    if ! mountpoint -q "$CONF_DIR/$f"; then
+        cp /defaults/remote-chrome/$f "$CONF_DIR/$f"
+    fi
+done
+chown -R abc:abc /config/.config
