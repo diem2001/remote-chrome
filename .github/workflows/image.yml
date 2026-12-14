@@ -1,15 +1,18 @@
 name: image
 
-# Builds ghcr.io/diem2001/remote-chrome for amd64 and arm64. The weekly run
-# picks up new linuxserver/chromium releases (Chromium security fixes).
+# Builds ghcr.io/diem2001/remote-chrome for amd64 and arm64.
+#   latest      main, on every change and weekly
+#   stable      the latest release, on release and rebuilt weekly
+#   X.Y.Z, X.Y  that release, rebuilt weekly like stable
+# The weekly rebuilds pick up new linuxserver/chromium releases (Chromium
+# security fixes) without shipping unreleased changes on main.
 on:
   push:
     branches: [main]
     paths: [Dockerfile, .dockerignore, "container/**", .github/workflows/image.yml]
   pull_request:
     paths: [Dockerfile, .dockerignore, "container/**", .github/workflows/image.yml]
-  # a published release adds version tags (e.g. 0.1.0 and 0.1); a tag push
-  # can't go under `push`, whose paths filter would skip it
+  # a tag push can't go under `push`, whose paths filter would skip it
   release:
     types: [published]
   schedule:
@@ -21,7 +24,8 @@ permissions:
   packages: write
 
 jobs:
-  build:
+  latest:
+    if: github.event_name != 'release'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -39,8 +43,6 @@ jobs:
           images: ghcr.io/${{ github.repository }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
             type=sha,format=short
       - uses: docker/build-push-action@v6
         with:
@@ -48,6 +50,54 @@ jobs:
           platforms: linux/amd64,linux/arm64
           pull: true
           push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  stable:
+    if: github.event_name == 'release' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          # the published release, or on the weekly run the latest one
+          tag="${TAG:-$(gh release view -R "$GITHUB_REPOSITORY" --json tagName -q .tagName 2>/dev/null || true)}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          [ -n "$tag" ] || echo "No release yet, nothing to build."
+      - uses: actions/checkout@v4
+        if: steps.release.outputs.tag != ''
+        with:
+          ref: ${{ steps.release.outputs.tag }}
+      - uses: docker/setup-qemu-action@v3
+        if: steps.release.outputs.tag != ''
+      - uses: docker/setup-buildx-action@v3
+        if: steps.release.outputs.tag != ''
+      - uses: docker/login-action@v3
+        if: steps.release.outputs.tag != ''
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        if: steps.release.outputs.tag != ''
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=stable
+            type=semver,pattern={{version}},value=${{ steps.release.outputs.tag }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ steps.release.outputs.tag }}
+      - uses: docker/build-push-action@v6
+        if: steps.release.outputs.tag != ''
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          pull: true
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
