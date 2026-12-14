@@ -12,6 +12,9 @@ services:
     # One heavy page must never starve the other stacks (or the Selkies stream).
     cpus: 3
     mem_limit: 6g
+    # lets Chromium run its own sandbox (needs user namespaces, which
+    # Docker's default seccomp profile blocks); without it the spawner
+    # falls back to --no-sandbox, see docs/internals.md
     security_opt:
       - seccomp:unconfined
     environment:

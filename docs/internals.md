@@ -115,6 +115,27 @@ Fix once per VM: add `arm64.nosme` to `GRUB_CMDLINE_LINUX`, run
 kernel.print-fatal-signals=1` in the VM, then `dmesg` shows
 `chromium: VideoFrameCompo: ... fatal signal 4`.
 
+## Chromium sandbox
+
+At start the spawner launches one headless Chromium with its sandbox
+(`sandbox_works`). If that comes up, the slots run sandboxed: each renderer
+in its own user, PID and network namespace with a seccomp-BPF filter
+(`chrome://sandbox` shows it). If not, the slots get `--no-sandbox`.
+The sandbox needs unprivileged user namespaces. Docker's default seccomp
+profile only allows them with `CAP_SYS_ADMIN`, so the compose file sets
+`seccomp:unconfined`. Measured on Docker 29 (rootless, Lima):
+
+| seccomp | sandbox | result |
+|---|---|---|
+| unconfined | off | runs, no filter on any process (the old setup) |
+| default | off | runs, Docker's filter on every process |
+| unconfined | on | runs, Chromium's own filter on renderers, GPU and utility processes |
+| default | on | Chromium doesn't start: "No usable sandbox!" |
+
+A host that blocks user namespaces through AppArmor (Ubuntu 23.10+ with
+rootful Docker) may fail the probe even when unconfined; the slots then run
+with `--no-sandbox` as before.
+
 ## Other notes
 
 - A container restart drops all reservations. `down -v` also deletes the

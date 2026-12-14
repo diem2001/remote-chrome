@@ -27,6 +27,7 @@ import re
 import shutil
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -50,6 +51,12 @@ SLOT_MEM_MB = float(os.environ.get("SLOT_MEM_MB", "3000"))
 # optional Chromium --host-resolver-rules, e.g. "MAP *.dev.example my-proxy"
 # to reach dev stacks on a shared Docker network (see docker-compose.override.example.yml)
 HOST_RESOLVER_RULES = os.environ.get("HOST_RESOLVER_RULES", "").strip()
+# Chromium's own sandbox (user namespaces + seccomp-BPF per renderer). It
+# needs user namespaces, which Docker's default seccomp profile blocks, hence
+# `seccomp:unconfined` in the compose file. auto: probe once at start and fall
+# back to --no-sandbox where the host doesn't allow it; on: never fall back;
+# off: always --no-sandbox.
+CHROME_SANDBOX = os.environ.get("CHROME_SANDBOX", "auto").strip().lower()
 # The wall embeds the Selkies web client same-origin under /stream/ (proxied
 # to Selkies inside the container): Selkies sends CSP frame-ancestors 'self',
 # so a page on another origin (e.g. :6080 framing :6081) gets an empty frame.
@@ -66,10 +73,39 @@ usage = {n: {} for n in range(1, SLOTS + 1)}             # per-slot cpu/mem/proc
 slot_profile = {n: None for n in range(1, SLOTS + 1)}
 slot_copy = {n: False for n in range(1, SLOTS + 1)}
 slot_dir = {n: None for n in range(1, SLOTS + 1)}        # user-data-dir in use
+sandbox = False                       # Chromium runs sandboxed (set by detect_sandbox)
 
 
 def log(msg):
     print(f"[spawner] {msg}", flush=True)
+
+
+def sandbox_works():
+    """Start a headless Chromium with its sandbox once: does it come up?"""
+    d = tempfile.mkdtemp(prefix="sandbox-probe-")
+    try:
+        r = subprocess.run([CHROME, "--headless=new", "--disable-gpu", "--no-first-run",
+                            f"--user-data-dir={d}", "--dump-dom", "about:blank"],
+                           capture_output=True, text=True, timeout=30)
+        return r.returncode == 0 and "No usable sandbox" not in r.stderr
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def detect_sandbox():
+    if CHROME_SANDBOX in ("off", "0", "false", "no"):
+        log("Chromium sandbox: off (CHROME_SANDBOX)")
+        return False
+    if sandbox_works():
+        log("Chromium sandbox: on")
+        return True
+    if CHROME_SANDBOX in ("on", "1", "true", "yes"):
+        log("Chromium sandbox: on (CHROME_SANDBOX), but this host doesn't allow it; slots will not start")
+        return True
+    log("Chromium sandbox: not available here (run with seccomp:unconfined), using --no-sandbox")
+    return False
 
 
 def cdp_port(n):
@@ -168,7 +204,7 @@ def launch(n):
         f"--class=slot{n}",
         f"--user-data-dir={slot_dir[n]}",
         f"--remote-debugging-port={cdp_port(n)}",
-        "--no-sandbox",
+        *([] if sandbox else ["--no-sandbox"]),
         "--enable-logging=stderr",   # renderer crash signals land in slotN.log
         "--test-type",
         "--password-store=basic",
@@ -900,6 +936,7 @@ class Handler(BaseHTTPRequestHandler):
                          for n in range(1, SLOTS + 1)}
                 exp = expanded
             return self.send(200, {"slots": slots, "expanded": exp,
+                                   "sandbox": sandbox,
                                    "display": xdo("getdisplaygeometry")})
         self.send(404, {"error":
                         "unknown path (/claim[?profile=NAME[&copy=1]] /release?slot=N "
@@ -926,6 +963,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    global sandbox
+    sandbox = detect_sandbox()
     threading.Thread(target=retile_loop, daemon=True).start()
     for n in range(1, SLOTS + 1):
         threading.Thread(target=proxy_listener, args=(n,), daemon=True).start()

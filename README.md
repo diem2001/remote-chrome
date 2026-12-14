@@ -65,6 +65,11 @@ docker run -d --name remote-chrome --shm-size 2g \
 Keep the ports on `127.0.0.1`. CDP has no password and gives full control
 over the browsers, including logged-in sessions.
 
+`seccomp=unconfined` lets Chromium run its own sandbox, which needs user
+namespaces that Docker's default seccomp profile blocks. Without it the
+browsers still start, but with `--no-sandbox`. `curl -s localhost:9230/status`
+shows `"sandbox": true` when the sandbox is on.
+
 ## Using a slot
 
 An agent reserves a slot, works in it, and gives it back:
@@ -134,6 +139,7 @@ Environment variables in `docker-compose.yml`:
 | `IDLE_MINUTES` | 15 | release reserved slots after this long without CDP traffic |
 | `SLOT_MEM_MB` | 3000 | restart a free slot that uses more memory |
 | `HOST_RESOLVER_RULES` | | Chromium host mapping, see below |
+| `CHROME_SANDBOX` | auto | `auto`: use Chromium's sandbox where the host allows it, else `--no-sandbox`; `on`: never fall back; `off`: always `--no-sandbox` |
 | `TZ` | | time zone |
 
 The container is limited to 3 CPUs and 6 GB of memory.
