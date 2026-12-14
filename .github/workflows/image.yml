@@ -8,6 +8,10 @@ on:
     paths: [Dockerfile, .dockerignore, "container/**", .github/workflows/image.yml]
   pull_request:
     paths: [Dockerfile, .dockerignore, "container/**", .github/workflows/image.yml]
+  # a published release adds version tags (e.g. 0.1.0 and 0.1); a tag push
+  # can't go under `push`, whose paths filter would skip it
+  release:
+    types: [published]
   schedule:
     - cron: "17 4 * * 1"
   workflow_dispatch:
@@ -35,6 +39,8 @@ jobs:
           images: ghcr.io/${{ github.repository }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
             type=sha,format=short
       - uses: docker/build-push-action@v6
         with:

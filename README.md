@@ -6,6 +6,8 @@ over at any time.
 
 ![Four browsers in a 2×2 grid. An agent waits at a 2FA prompt, a person enters the code in the live view, and the agent carries on.](docs/media/hero.gif)
 
+[Watch the one-minute demo with sound](https://github.com/diem2001/remote-chrome/releases/download/v0.1.0/remote-chrome-demo.mp4)
+
 Agent tools usually run their browser headless, or open a window on your own
 desktop, with your session, files and network. With remote-chrome the
 browsers run isolated in a container, and you still see them side by side in
