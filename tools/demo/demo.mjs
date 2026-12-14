@@ -2,12 +2,20 @@
 // 2FA prompt, a person takes over through the live view, the agent goes on.
 // Needs the demo container (wall on 16080, CDP 19222-19225, API 19230).
 // Output: out/frames/ + out/frames.txt (ffmpeg concat list). Run via record.sh.
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { sleep, slotPage, startCamera } from "./cdp.mjs";
 
 const OUT = new URL("out/", import.meta.url).pathname;
 const W = 1920, H = 1200, API = "http://127.0.0.1:19230";
 const api = (p) => fetch(API + p).then((r) => r.json());
+
+// Voiceover line lengths (out/vo.json from voiceover.py): each beat is held
+// until its line is spoken. Markers (out/markers.json) place voice and sound
+// effects on the video's timeline.
+const VO = existsSync(OUT + "vo.json") ? JSON.parse(readFileSync(OUT + "vo.json", "utf8")) : {};
+const vo = (name, min) => Math.max(min, ((VO[name] || 0) + 0.5) * 1000);
+const markers = [];
+const mark = (name) => markers.push({ name, t: Date.now() / 1000 });
 
 rmSync(OUT + "frames", { recursive: true, force: true });
 mkdirSync(OUT + "frames");
@@ -85,6 +93,7 @@ let curPos = { x: W * 0.5, y: H * 0.55 };
 async function moveTo(x, y) { curPos = { x, y }; await cam.eval(`demoCursor(${x}, ${y})`); await sleep(1000); }
 async function camClick(x, y) {
   await moveTo(x, y);
+  mark("sfx:click");
   await cam.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
   await cam.eval(`demoRing(${x}, ${y})`);
   for (const type of ["mousePressed", "mouseReleased"])
@@ -202,22 +211,29 @@ try {
   await card(`<h1>remote-chrome</h1><p>Visible Chromium browsers for AI agents,<br>isolated in a Docker container.</p>`);
   await sleep(5000);                            // stream connects behind the card
   await cam.send("Page.startScreencast", { format: "jpeg", quality: 88, maxWidth: W, maxHeight: H, everyNthFrame: 1 });
-  await sleep(3200);
+  await sleep(500);
+  mark("vo:intro");
+  await sleep(vo("intro", 3200));
+  mark("sfx:whoosh");
   await card(null);
   await sleep(900);
 
   for (const n of [1, 2, 3, 4]) await api("/claim");
   await caption("Four agents, four isolated browsers, one live view");
+  mark("vo:agents");
+  const agentsEnd = Date.now() + vo("agents", 0);
   setTimeout(() => caption("Each agent claims its own browser over the API"), 6500);
   const a1 = agent1(), a2 = agent2(), a3 = agent3();
   await agent4Login();
   await until(4, "document.body.dataset.state === 'mfa'");
-  await sleep(1200);
+  await sleep(Math.max(1200, agentsEnd - Date.now()));
   await caption("Slot 4 needs a 2FA code. The agent waits for you.");
-  await sleep(3200);
+  mark("vo:mfa");
+  await sleep(vo("mfa", 3200));
 
   // the person takes over through the live view
   await caption("You take over in the live view");
+  mark("vo:takeover");
   const ex = await wallButton("Slot 4 vergrößern");
   await moveTo(curPos.x, curPos.y);
   await camClick(ex.x, ex.y);
@@ -238,6 +254,7 @@ try {
       await sleep(200);
     }
     console.log("focus after", Date.now() - t0, "ms:", focus);
+    mark("sfx:keys");
     await camType("482913", () => slots[4].eval("document.getElementById('code').value"));
     await sleep(800);
     if (await slots[4].eval("document.getElementById('code').value") === "482913") break;
@@ -256,7 +273,9 @@ try {
     throw e;
   }
   await caption("Signed in. The agent carries on.");
-  await sleep(2200);
+  mark("sfx:chime");
+  mark("vo:signed");
+  await sleep(vo("signed", 2200));
   const back = await wallButton("Zurück zum Grid");
   await camClick(back.x, back.y);
   await cam.eval(`demoCursor(${curPos.x}, ${curPos.y}, false)`);
@@ -266,13 +285,18 @@ try {
 
   await Promise.all([a1, a2, a3]);
   await caption("Done? Release the slot. It is wiped for the next agent.");
+  mark("vo:release");
+  const releaseEnd = Date.now() + vo("release", 7000);
   await sleep(1500);
   await api("/release?slot=3");
-  await sleep(5500);
+  await sleep(Math.max(5500, releaseEnd - Date.now()));
   await caption(null);
   await sleep(800);
+  mark("sfx:whoosh");
   await card(`<h1>remote-chrome</h1><p>Agents drive the browsers over CDP:<br>chrome-devtools-mcp, Playwright, any CDP client.</p><div class="url">github.com/diem2001/remote-chrome</div>`);
-  await sleep(4500);
+  await sleep(400);
+  mark("vo:outro");
+  await sleep(vo("outro", 4500) + 1000);
   await cam.send("Page.stopScreencast");
 } finally {
   for (const n of [1, 2, 3, 4]) { slots[n]?.close(); await api(`/release?slot=${n}`).catch(() => {}); }
@@ -288,4 +312,5 @@ for (let i = 0; i < frames.length; i++) {
 }
 lines.push(`file '${frames[frames.length - 1].name}'`);
 writeFileSync(OUT + "frames.txt", lines.join("\n") + "\n");
+writeFileSync(OUT + "markers.json", JSON.stringify(markers.map((m) => ({ name: m.name, t: +(m.t - frames[0].t).toFixed(3) })), null, 1));
 console.log(`frames: ${frames.length}, seconds: ${(frames.at(-1).t - frames[0].t).toFixed(1)}`);
