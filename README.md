@@ -1,12 +1,39 @@
 # remote-chrome
 
-Four Chromium browsers in one Docker container, for AI agents and people to
-share. Each browser ("slot") has its own profile and its own DevTools (CDP)
-port, so agents can drive them with `chrome-devtools-mcp`. A web page shows
-all four live in a 2×2 grid, and you can click into any of them.
+Visible Chromium browsers for AI agents, isolated in a Docker container.
+Agents drive them over CDP; you watch all four on one web page and can take
+over at any time.
+
+![Four browsers in a 2×2 grid. An agent waits at a 2FA prompt, a person enters the code in the live view, and the agent carries on.](docs/media/hero.gif)
+
+[Watch the one-minute demo with sound](https://github.com/diem2001/remote-chrome/releases/download/v0.1.0/remote-chrome-demo.mp4)
+
+Agent tools usually run their browser headless, or open a window on your own
+desktop, with your session, files and network. With remote-chrome the
+browsers run isolated in a container, and you still see them side by side in
+one browser tab. When an agent reaches a login or a 2FA prompt, you click into
+its browser, do that step yourself, and the agent continues.
+
+It works with the tools you already use: `chrome-devtools-mcp`, Playwright
+(`connectOverCDP`), or any other CDP client. Your scripts and MCP setup stay
+the same; they connect to a browser you can see.
+
+## Why
+
+- **Isolated from your machine.** The browsers run in the container with
+  their own profiles. Agents don't get at your own browser, files or desktop.
+- **You see what the agents do.** The live view on port 6080 shows all four
+  browsers at once. Click one to enlarge it.
+- **You can step in.** Mouse and keyboard work in the live view. Log in,
+  enter a 2FA code or fix a wrong click, then let the agent go on.
+- **Agents don't collide.** An agent claims a browser ("slot") with one HTTP
+  call and releases it when done. A released slot is wiped, so the next
+  agent starts clean.
+- **It runs on your machine.** One image for amd64 and arm64, MIT licensed.
+  No account, no cloud service.
 
 Built on [linuxserver/chromium](https://docs.linuxserver.io/images/docker-chromium/).
-The image is `ghcr.io/diem2001/remote-chrome` (amd64 and arm64).
+The image is `ghcr.io/diem2001/remote-chrome`.
 
 ## Start
 
@@ -67,10 +94,25 @@ curl -s localhost:9230/collapse           # back to the grid
 To set up the MCP servers in Claude Code (`remote-chrome-slot1` … `4`), see
 [SETUP.md](./SETUP.md).
 
+With Playwright:
+
+```js
+import { chromium } from 'playwright';
+
+const { slot, cdp } = await (await fetch('http://localhost:9230/claim')).json();
+const browser = await chromium.connectOverCDP(cdp);
+const context = browser.contexts()[0];
+const page = context.pages()[0] ?? await context.newPage();
+await page.goto('https://example.com');
+// ...
+await fetch(`http://localhost:9230/release?slot=${slot}`);
+```
+
 ## Staying logged in
 
 Slots normally forget everything on release. For logins that should stay,
-use a named profile:
+use a named profile. You log in once by hand in the live view; the agent then
+uses the session without ever seeing the password.
 
 ```sh
 curl -s "localhost:9230/claim?profile=instagram"          # open the profile
@@ -108,6 +150,15 @@ environment:
   HOST_RESOLVER_RULES: "MAP *.dev.example my-reverse-proxy"
 ```
 
+## What it isn't
+
+- Not a stealth browser. No proxies, no fingerprint tricks, no captcha
+  solver. Captchas are for you to solve.
+- Not a cloud service. Four slots, on your machine, limited to 3 CPUs and
+  6 GB by default.
+- Not an agent and not an MCP server. You bring those.
+- Not safe to expose. CDP has no password; keep the ports on 127.0.0.1.
+
 ## Problems
 
 - **Logs:** `docker exec remote-chrome tail -f /config/spawner.log`
@@ -136,7 +187,8 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --force-rec
 Both reset all reservations. A merge to `main` publishes a new image; it is
 also rebuilt weekly for Chromium updates.
 
-How it works inside: [docs/internals.md](./docs/internals.md).
+How it works inside: [docs/internals.md](./docs/internals.md). The demo
+video is recorded with [tools/demo](./tools/demo).
 
 ## License
 
